@@ -127,7 +127,7 @@ function when(){
 }
 
 function stamp(){
-  const t=$("tpl").value,on=i=>$(i).checked,k=fresh?pos.coords:null,W=c.width,H=c.height,p=22;
+  const t=$("tpl").value,on=i=>$(i).checked,k=fresh&&pos.coords.accuracy<=20?pos.coords:null,W=c.width,H=c.height,p=22;
   x.textBaseline="top";
   const side=!k||!tile||t==="Minimal"?0:t==="Compact"?220:t==="Map Only"?420:310;
   const left=p+(side?side+16:0),width=W-left-p,rows=[];
@@ -138,7 +138,7 @@ function stamp(){
   };
   // Never stamp a saved or far-away location as the current one.
   const near=k&&readyAt&&!far(readyAt,k),age=k?Math.round((Date.now()-pos.timestamp)/1000):0;
-  if(!k){add("GPS pending: location not recorded",32);if(t==="Map Only")add(when(),25);}
+  if(!k){add(fresh?`Exact location not ready (GPS ±${Math.round(pos.coords.accuracy)} m)`:"GPS pending: location not recorded",32);if(t==="Map Only")add(when(),25);}
   if(t!=="Map Only"){
     if(k&&on("adr")&&near)add(title,40);
     if(k&&on("adr")&&t!=="Compact")add(near?`${plusCode(k.latitude,k.longitude).slice(4)}, ${addr}`:plusCode(k.latitude,k.longitude),25);
@@ -210,19 +210,22 @@ $("logo").onchange=async e=>{logo=e.target.files[0]?await createImageBitmap(e.ta
 function update(p){
   if(pos&&far(pos.coords,p.coords)){addr=title="";readyAt=null;lastKey="";lastTime=0;}
   pos=p;fresh=true;
-  $("msg").textContent=p.coords.accuracy>50?`Weak GPS: ±${Math.round(p.coords.accuracy)} m. Move into the open.`:"";
+  $("msg").textContent=p.coords.accuracy>20?`Improving GPS: ±${Math.round(p.coords.accuracy)} m. Stay under open sky.`:`Location ready: ±${Math.round(p.coords.accuracy)} m`;
   map();
   lookup();
 }
 try{
   const s=JSON.parse(localStorage.getItem("last"));
   // The saved address is usable as soon as live GPS confirms you are within 100 m of it.
-  if(s){pos={coords:s.coords};addr=s.addr;title=s.title;readyAt=s.coords;map();$("msg").textContent="Showing last location. Updating GPS…";}
+  if(s){pos={coords:s.coords};addr=s.addr;title=s.title;readyAt=s.coords;map();$("msg").textContent="Getting your location…";}
 }catch{}
 const denied=()=>{if(!fresh)$("msg").textContent="Turn on GPS and allow location, then reload.";};
-navigator.geolocation.getCurrentPosition(p=>{if(!fresh)update(p);},()=>{},{maximumAge:60000,timeout:5000});
 navigator.geolocation.watchPosition(update,denied,{enableHighAccuracy:true,maximumAge:0});
 setInterval(lookup,11000);
+// Keep the screen on so GPS stays active between vehicles.
+const awake=()=>navigator.wakeLock?.request("screen").catch(()=>{});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)awake();});
+awake();
 camera();draw();
 </script>
 </body>
