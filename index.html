@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Geo Camera Map (Free, No Ads)</title>
 <link rel="manifest" href="manifest.json">
+<link rel="preconnect" href="https://server.arcgisonline.com" crossorigin>
+<link rel="preconnect" href="https://nominatim.openstreetmap.org" crossorigin>
 <meta name="theme-color" content="#0c1413">
 <style>
 :root{--bg:#0c1413;--ink:#fff;--card:#1d2f2c;--accent:#22c7a9;color-scheme:dark}
@@ -38,6 +40,7 @@ select,input[type=text]{width:100%;padding:10px;border-radius:8px;border:0;margi
 </div>
 <details id="set"><summary>Settings and templates</summary>
   <select id="tpl" aria-label="Template"><option>Classic</option><option>Compact</option><option>Minimal</option><option>Map Only</option></select>
+  <label>Quick capture (save at once) <input type="checkbox" id="quick" checked></label>
   <label>Address <input type="checkbox" id="adr" checked></label>
   <label>Coordinates <input type="checkbox" id="geo" checked></label>
   <label>Date and time <input type="checkbox" id="tm" checked></label>
@@ -60,7 +63,29 @@ async function camera(){
   }catch{$("msg").textContent="Camera is blocked. Allow it in browser site settings and reload.";}
 }
 
-const json=async u=>{try{return await(await fetch(u)).json();}catch{return null;}};
+const json=async u=>{try{return await(await fetch(u,{signal:AbortSignal.timeout?.(6000)})).json();}catch{return null;}};
+
+const imgs={};
+function load(u){
+  const img=new Image();img.crossOrigin="anonymous";
+  img.onerror=()=>delete imgs[u];
+  img.src=u;
+  return img;
+}
+
+// Map tiles load at once, without waiting for the address. Only visible tiles are fetched.
+function map(){
+  const {latitude:la,longitude:lo}=pos.coords;
+  const n=2**17,px=(lo+180)/360*n*256,py=(1-Math.asinh(Math.tan(la*Math.PI/180))/Math.PI)/2*n*256;
+  const tx=Math.floor(px/256),ty=Math.floor(py/256),list=[],r=210;
+  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+    const left=(tx+dx)*256-px,top=(ty+dy)*256-py;
+    if(left>=r||left+256<=-r||top>=r||top+256<=-r)continue;
+    const u=`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/17/${ty+dy}/${tx+dx}`;
+    list.push({img:imgs[u]||=load(u),x:left,y:top});
+  }
+  tile=list;
+}
 
 async function lookup(){
   if(!pos)return;
@@ -68,18 +93,10 @@ async function lookup(){
   const key=`${la.toFixed(4)},${lo.toFixed(4)}`;
   if(key===lastKey||Date.now()-lastTime<10000)return;
   lastKey=key;lastTime=Date.now();
-  const n=2**17,px=(lo+180)/360*n*256,py=(1-Math.asinh(Math.tan(la*Math.PI/180))/Math.PI)/2*n*256;
-  const tx=Math.floor(px/256),ty=Math.floor(py/256),list=[];
-  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
-    const img=new Image();img.crossOrigin="anonymous";
-    img.src=`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/17/${ty+dy}/${tx+dx}`;
-    list.push({img,x:(tx+dx)*256-px,y:(ty+dy)*256-py});
-  }
-  tile=list;
   const a=await json(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${la}&lon=${lo}`);
   if(key!==lastKey)return;
-  readyAt=pos.coords;
   if(!a?.address){lastKey="";return;}
+  readyAt={latitude:la,longitude:lo};
   const d=a?.address||{},cc=d.country_code?.toUpperCase();
   const flag=cc?String.fromCodePoint(...[...cc].map(ch=>127397+ch.charCodeAt())):"";
   const place=d.village||d.town||d.city||d.suburb||d.county;
@@ -110,20 +127,23 @@ function when(){
 }
 
 function stamp(){
-  if(!pos)return;
-  const t=$("tpl").value,on=i=>$(i).checked,k=pos.coords,W=c.width,H=c.height,p=22;
+  const t=$("tpl").value,on=i=>$(i).checked,k=fresh?pos.coords:null,W=c.width,H=c.height,p=22;
   x.textBaseline="top";
-  const side=!tile||t==="Minimal"?0:t==="Compact"?220:t==="Map Only"?420:310;
+  const side=!k||!tile||t==="Minimal"?0:t==="Compact"?220:t==="Map Only"?420:310;
   const left=p+(side?side+16:0),width=W-left-p,rows=[];
   const add=(text,size)=>{
     if(!text)return;
     x.font=`${size}px system-ui,sans-serif`;
     wrap(text,width-p*2).forEach(r=>rows.push([r,size]));
   };
+  // Never stamp a saved or far-away location as the current one.
+  const near=k&&readyAt&&!far(readyAt,k),age=k?Math.round((Date.now()-pos.timestamp)/1000):0;
+  if(!k){add("GPS pending: location not recorded",32);if(t==="Map Only")add(when(),25);}
   if(t!=="Map Only"){
-    if(on("adr"))add(title,40);
-    if(on("adr")&&t!=="Compact")add(`${plusCode(k.latitude,k.longitude).slice(4)}, ${addr}`,25);
-    if(on("geo"))add(`Lat ${k.latitude.toFixed(6)}° Long ${k.longitude.toFixed(6)}°`,25);
+    if(k&&on("adr")&&near)add(title,40);
+    if(k&&on("adr")&&t!=="Compact")add(near?`${plusCode(k.latitude,k.longitude).slice(4)}, ${addr}`:plusCode(k.latitude,k.longitude),25);
+    if(k&&on("geo"))add(`Lat ${k.latitude.toFixed(6)}° Long ${k.longitude.toFixed(6)}° (±${Math.round(k.accuracy)} m)`,25);
+    if(age>10)add(`GPS reading is ${age} s old`,25);
     if(on("tm"))add(when(),25);
     add(`Note : ${$("note").value.trim()||"Captured by Geo Camera Map"}`,25);
   }
@@ -161,36 +181,43 @@ function draw(){
     if(logo)x.drawImage(logo,c.width-200,20,180,180*logo.height/logo.width);
     stamp();
   }
-  const ready=fresh&&readyAt&&!far(readyAt,pos.coords);
-  $("shut").disabled=!(video.videoWidth&&ready);
+  $("shut").disabled=!video.videoWidth;
   requestAnimationFrame(draw);
 }
 
 const show=done=>{$("live").hidden=done;$("done").hidden=!done;};
 const file=()=>new File([blob],`geocameramap-${Date.now()}.jpg`,{type:"image/jpeg"});
+function download(b){
+  const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=`geocameramap-${Date.now()}.jpg`;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
 $("shut").onclick=()=>{
+  if($("quick").checked){
+    // The frame is copied at the moment of the tap; the camera keeps running.
+    c.toBlob(b=>{download(b);$("msg").textContent="Saved. Ready for the next photo.";},"image/jpeg",.92);
+    return;
+  }
   frozen=true;
   c.toBlob(b=>{blob=b;show(true);$("share").hidden=!navigator.canShare?.({files:[file()]});$("msg").textContent="Save or share your photo.";},"image/jpeg",.92);
 };
 $("retake").onclick=()=>{frozen=false;show(false);$("msg").textContent="";draw();};
-$("save").onclick=()=>{
-  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=file().name;a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-};
+$("save").onclick=()=>download(blob);
 $("share").onclick=()=>navigator.share({files:[file()]}).catch(()=>{});
 $("flip").onclick=()=>{facing=facing==="user"?"environment":"user";camera();};
 $("open").onclick=()=>{$("set").open=true;$("set").scrollIntoView({behavior:"smooth"});};
 $("logo").onchange=async e=>{logo=e.target.files[0]?await createImageBitmap(e.target.files[0]):null;};
 
 function update(p){
-  if(pos&&far(pos.coords,p.coords)){addr=title="";tile=null;readyAt=null;lastKey="";lastTime=0;}
+  if(pos&&far(pos.coords,p.coords)){addr=title="";readyAt=null;lastKey="";lastTime=0;}
   pos=p;fresh=true;
   $("msg").textContent=p.coords.accuracy>50?`Weak GPS: ±${Math.round(p.coords.accuracy)} m. Move into the open.`:"";
+  map();
   lookup();
 }
 try{
   const s=JSON.parse(localStorage.getItem("last"));
-  if(s){pos={coords:s.coords};addr=s.addr;title=s.title;$("msg").textContent="Showing last location. Updating GPS…";lookup();lastKey="";lastTime=0;}
+  // The saved address is usable as soon as live GPS confirms you are within 100 m of it.
+  if(s){pos={coords:s.coords};addr=s.addr;title=s.title;readyAt=s.coords;map();$("msg").textContent="Showing last location. Updating GPS…";}
 }catch{}
 const denied=()=>{if(!fresh)$("msg").textContent="Turn on GPS and allow location, then reload.";};
 navigator.geolocation.getCurrentPosition(p=>{if(!fresh)update(p);},()=>{},{maximumAge:60000,timeout:5000});
