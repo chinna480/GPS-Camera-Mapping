@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Geo Camera Map (Free, No Ads)</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0c1413">
+<style>
+:root{--bg:#0c1413;--ink:#fff;--card:#1d2f2c;--accent:#22c7a9;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:480px;padding:12px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;text-align:center}
+h1{margin:0 0 8px;font-size:1.15rem;color:var(--accent)}
+canvas{display:block;width:100%;aspect-ratio:3/4;background:#000;border-radius:12px}
+.bar{display:flex;justify-content:space-around;align-items:center;gap:8px;margin:12px 0}
+button,.file{border:0;border-radius:24px;padding:12px 18px;background:var(--card);color:var(--ink);font:600 .95rem system-ui;cursor:pointer}
+#shut{width:76px;height:76px;border-radius:50%;background:var(--accent);border:5px solid #fff;padding:0}
+button:disabled{opacity:.4}
+details{background:var(--card);border-radius:12px;padding:10px 14px;text-align:left}
+details label{display:flex;justify-content:space-between;padding:6px 0;gap:10px}
+select,input[type=text]{width:100%;padding:10px;border-radius:8px;border:0;margin:4px 0;font-size:1rem}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>Geo Camera Map</h1>
+<canvas id="c" width="1080" height="1440"></canvas>
+<p id="msg" role="status">Allow camera and location when asked.</p>
+<div class="bar" id="live">
+  <button id="flip">Flip</button>
+  <button id="shut" aria-label="Take photo" disabled></button>
+  <button id="open">Settings</button>
+</div>
+<div class="bar" id="done" hidden>
+  <button id="retake">Retake</button>
+  <button id="save">Save</button>
+  <button id="share">Share</button>
+</div>
+<details id="set"><summary>Settings and templates</summary>
+  <select id="tpl" aria-label="Template"><option>Classic</option><option>Compact</option><option>Minimal</option><option>Map Only</option></select>
+  <label>Address <input type="checkbox" id="adr" checked></label>
+  <label>Coordinates <input type="checkbox" id="geo" checked></label>
+  <label>Date and time <input type="checkbox" id="tm" checked></label>
+  <input type="text" id="note" placeholder="Note or hashtags" aria-label="Note or hashtags">
+  <label>Your logo <input type="file" id="logo" accept="image/*"></label>
+</details>
+<p><small>Free, no ads. Photos and your last location stay saved only on your phone. Your coordinates go to OpenStreetMap and Esri. Satellite imagery © Esri and its providers. Address © OpenStreetMap contributors.</small></p>
+<script>
+const $=id=>document.getElementById(id),c=$("c"),x=c.getContext("2d"),video=document.createElement("video");
+video.muted=true;video.playsInline=true;
+let facing="environment",stream,pos,addr="",title="",tile,logo,frozen=false,blob,lastKey="",lastTime=0,fresh=false,readyAt=null;
+
+const far=(a,b)=>Math.hypot(a.latitude-b.latitude,(a.longitude-b.longitude)*Math.cos(a.latitude*Math.PI/180))*111000>100;
+
+async function camera(){
+  stream?.getTracks().forEach(t=>t.stop());
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1440}}});
+    video.srcObject=stream;await video.play();
+  }catch{$("msg").textContent="Camera is blocked. Allow it in browser site settings and reload.";}
+}
+
+const json=async u=>{try{return await(await fetch(u)).json();}catch{return null;}};
+
+async function lookup(){
+  if(!pos)return;
+  const {latitude:la,longitude:lo}=pos.coords;
+  const key=`${la.toFixed(4)},${lo.toFixed(4)}`;
+  if(key===lastKey||Date.now()-lastTime<10000)return;
+  lastKey=key;lastTime=Date.now();
+  const n=2**17,px=(lo+180)/360*n*256,py=(1-Math.asinh(Math.tan(la*Math.PI/180))/Math.PI)/2*n*256;
+  const tx=Math.floor(px/256),ty=Math.floor(py/256),list=[];
+  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+    const img=new Image();img.crossOrigin="anonymous";
+    img.src=`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/17/${ty+dy}/${tx+dx}`;
+    list.push({img,x:(tx+dx)*256-px,y:(ty+dy)*256-py});
+  }
+  tile=list;
+  const a=await json(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${la}&lon=${lo}`);
+  if(key!==lastKey)return;
+  readyAt=pos.coords;
+  if(!a?.address){lastKey="";return;}
+  const d=a?.address||{},cc=d.country_code?.toUpperCase();
+  const flag=cc?String.fromCodePoint(...[...cc].map(ch=>127397+ch.charCodeAt())):"";
+  const place=d.village||d.town||d.city||d.suburb||d.county;
+  addr=[place,[d.state,d.postcode].filter(Boolean).join(" "),d.country].filter(Boolean).join(", ");
+  title=[d.village||d.town||d.city||d.suburb||d.county,d.state,d.country].filter(Boolean).join(", ")+" "+flag;
+  try{localStorage.setItem("last",JSON.stringify({coords:{latitude:la,longitude:lo,accuracy:pos.coords.accuracy},addr,title}));}catch{}
+}
+
+function wrap(text,max){
+  const out=[];let line="";
+  for(const w of text.split(" ")){
+    const t=line?line+" "+w:w;
+    if(x.measureText(t).width>max&&line){out.push(line);line=w;}else line=t;
+  }
+  return out.concat(line);
+}
+
+function plusCode(lat,lon){
+  const A="23456789CFGHJMPQRVWX";
+  let a=Math.floor((lat+90)*8000+1e-6),o=Math.floor((lon+180)*8000+1e-6),s="";
+  for(let i=0;i<5;i++){s=A[a%20]+A[o%20]+s;a=Math.floor(a/20);o=Math.floor(o/20);}
+  return s.slice(0,8)+"+"+s.slice(8);
+}
+
+function when(){
+  const d=new Date(),p=n=>String(n).padStart(2,"0"),off=-d.getTimezoneOffset(),m=Math.abs(off);
+  return `${d.toLocaleDateString("en-GB",{weekday:"long"})}, ${p(d.getDate())}/${p(d.getMonth()+1)}/${d.getFullYear()} ${p(d.getHours()%12||12)}:${p(d.getMinutes())} ${d.getHours()<12?"AM":"PM"} GMT ${off<0?"-":"+"}${p(Math.floor(m/60))}:${p(m%60)}`;
+}
+
+function stamp(){
+  if(!pos)return;
+  const t=$("tpl").value,on=i=>$(i).checked,k=pos.coords,W=c.width,H=c.height,p=22;
+  x.textBaseline="top";
+  const side=!tile||t==="Minimal"?0:t==="Compact"?220:t==="Map Only"?420:310;
+  const left=p+(side?side+16:0),width=W-left-p,rows=[];
+  const add=(text,size)=>{
+    if(!text)return;
+    x.font=`${size}px system-ui,sans-serif`;
+    wrap(text,width-p*2).forEach(r=>rows.push([r,size]));
+  };
+  if(t!=="Map Only"){
+    if(on("adr"))add(title,40);
+    if(on("adr")&&t!=="Compact")add(`${plusCode(k.latitude,k.longitude).slice(4)}, ${addr}`,25);
+    if(on("geo"))add(`Lat ${k.latitude.toFixed(6)}° Long ${k.longitude.toFixed(6)}°`,25);
+    if(on("tm"))add(when(),25);
+    add(`Note : ${$("note").value.trim()||"Captured by Geo Camera Map"}`,25);
+  }
+  const h=Math.max(rows.reduce((n,r)=>n+r[1]*1.3,0)+p*1.5,side),top=H-h-p;
+  const box=(bx,by,bw,bh)=>{x.beginPath();x.roundRect?x.roundRect(bx,by,bw,bh,16):x.rect(bx,by,bw,bh);};
+  if(rows.length){
+    x.fillStyle="rgba(0,0,0,.58)";box(left,top,width,h);x.fill();
+    x.font="24px system-ui,sans-serif";
+    const tag="Geo Camera Map",tw=x.measureText(tag).width+32;
+    box(W-p-tw,top-44,tw,48);x.fill();
+    x.fillStyle="#22c7a9";x.fillText(tag,W-p-tw+16,top-32);
+    let y=top+p*.75;
+    x.fillStyle="#fff";
+    for(const [text,size] of rows){x.font=`${size}px system-ui,sans-serif`;x.fillText(text,left+p,y);y+=size*1.3;}
+  }
+  if(side){
+    const y=H-side-p;
+    x.save();box(p,y,side,side);x.clip();
+    const mx=p+side/2,my=y+side/2;
+    x.fillStyle="#345";x.fillRect(p,y,side,side);
+    for(const m of tile)if(m.img.complete&&m.img.naturalWidth)x.drawImage(m.img,mx+m.x,my+m.y,256,256);
+    x.fillStyle="#e53935";x.beginPath();x.arc(mx,my-30,17,Math.PI*.8,Math.PI*2.2);x.lineTo(mx,my);x.fill();
+    x.fillStyle="#fff";x.beginPath();x.arc(mx,my-30,6,0,7);x.fill();
+    x.fillStyle="rgba(0,0,0,.6)";x.fillRect(p,y+side-26,side,26);
+    x.fillStyle="#fff";x.font="17px system-ui";x.fillText("Imagery © Esri",p+10,y+side-22);
+    x.restore();
+  }
+}
+
+function draw(){
+  if(frozen)return;
+  if(video.videoWidth){
+    const s=Math.max(c.width/video.videoWidth,c.height/video.videoHeight),w=video.videoWidth*s,h=video.videoHeight*s;
+    x.drawImage(video,(c.width-w)/2,(c.height-h)/2,w,h);
+    if(logo)x.drawImage(logo,c.width-200,20,180,180*logo.height/logo.width);
+    stamp();
+  }
+  const ready=fresh&&readyAt&&!far(readyAt,pos.coords);
+  $("shut").disabled=!(video.videoWidth&&ready);
+  requestAnimationFrame(draw);
+}
+
+const show=done=>{$("live").hidden=done;$("done").hidden=!done;};
+const file=()=>new File([blob],`geocameramap-${Date.now()}.jpg`,{type:"image/jpeg"});
+$("shut").onclick=()=>{
+  frozen=true;
+  c.toBlob(b=>{blob=b;show(true);$("share").hidden=!navigator.canShare?.({files:[file()]});$("msg").textContent="Save or share your photo.";},"image/jpeg",.92);
+};
+$("retake").onclick=()=>{frozen=false;show(false);$("msg").textContent="";draw();};
+$("save").onclick=()=>{
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=file().name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+$("share").onclick=()=>navigator.share({files:[file()]}).catch(()=>{});
+$("flip").onclick=()=>{facing=facing==="user"?"environment":"user";camera();};
+$("open").onclick=()=>{$("set").open=true;$("set").scrollIntoView({behavior:"smooth"});};
+$("logo").onchange=async e=>{logo=e.target.files[0]?await createImageBitmap(e.target.files[0]):null;};
+
+function update(p){
+  if(pos&&far(pos.coords,p.coords)){addr=title="";tile=null;readyAt=null;lastKey="";lastTime=0;}
+  pos=p;fresh=true;
+  $("msg").textContent=p.coords.accuracy>50?`Weak GPS: ±${Math.round(p.coords.accuracy)} m. Move into the open.`:"";
+  lookup();
+}
+try{
+  const s=JSON.parse(localStorage.getItem("last"));
+  if(s){pos={coords:s.coords};addr=s.addr;title=s.title;$("msg").textContent="Showing last location. Updating GPS…";lookup();lastKey="";lastTime=0;}
+}catch{}
+const denied=()=>{if(!fresh)$("msg").textContent="Turn on GPS and allow location, then reload.";};
+navigator.geolocation.getCurrentPosition(p=>{if(!fresh)update(p);},()=>{},{maximumAge:60000,timeout:5000});
+navigator.geolocation.watchPosition(update,denied,{enableHighAccuracy:true,maximumAge:0});
+setInterval(lookup,11000);
+camera();draw();
+</script>
+</body>
+</html>
