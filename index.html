@@ -170,7 +170,7 @@ const show=done=>{$("live").hidden=done;$("done").hidden=!done;};
 const file=()=>new File([blob],`geocameramap-${Date.now()}.jpg`,{type:"image/jpeg"});
 $("shut").onclick=()=>{
   if(!video.videoWidth){$("msg").textContent="Camera not ready. Allow camera access and reload.";return;}
-  if(!fresh){$("msg").textContent="Waiting for current GPS location…";return;}
+  if(!fresh){$("msg").textContent=gpsError||"Getting current location…";quick();return;}
   draw();
   frozen=true;
   c.toBlob(b=>{blob=b;show(true);$("share").hidden=!navigator.canShare?.({files:[file()]});$("msg").textContent=addr?"Save or share your photo.":"Address had not loaded. Tap Retake to try again.";},"image/jpeg",.92);
@@ -186,6 +186,8 @@ $("open").onclick=()=>{$("set").open=true;$("set").scrollIntoView({behavior:"smo
 $("logo").onchange=async e=>{logo=e.target.files[0]?await createImageBitmap(e.target.files[0]):null;};
 
 function update(p){
+  // keep the more accurate fix unless it is over 15 seconds old
+  if(fresh&&p.coords.accuracy>pos.coords.accuracy&&p.timestamp-pos.timestamp<15000)return;
   if(pos&&far(pos.coords,p.coords)){addr=title="";tile=null;readyAt=null;lastKey="";lastTime=0;}
   pos=p;fresh=true;
   $("msg").textContent=p.coords.accuracy>50?`Weak GPS: ±${Math.round(p.coords.accuracy)} m. Move into the open.`:"";
@@ -195,9 +197,17 @@ try{
   const s=JSON.parse(localStorage.getItem("last"));
   if(s){pos={coords:s.coords};addr=s.addr;title=s.title;$("msg").textContent="Showing last location. Updating GPS…";lookup();lastKey="";lastTime=0;}
 }catch{}
-const denied=()=>{if(!fresh)$("msg").textContent="Turn on GPS and allow location, then reload.";};
-navigator.geolocation.getCurrentPosition(p=>{if(!fresh)update(p);},()=>{},{maximumAge:60000,timeout:5000});
-navigator.geolocation.watchPosition(update,denied,{enableHighAccuracy:true,maximumAge:0});
+let gpsError="";
+const failed=e=>{
+  if(fresh)return;
+  gpsError=e.code===1?"Location is blocked. Allow it in Chrome site settings and reload.":e.code===2?"Location unavailable. Turn on phone Location and mobile data.":"Location is slow. Trying again…";
+  $("msg").textContent=gpsError;
+};
+// network location answers quickly, GPS then improves it
+const quick=()=>navigator.geolocation.getCurrentPosition(update,failed,{enableHighAccuracy:false,maximumAge:60000,timeout:10000});
+quick();
+navigator.geolocation.watchPosition(update,failed,{enableHighAccuracy:false,maximumAge:30000});
+navigator.geolocation.watchPosition(update,failed,{enableHighAccuracy:true,maximumAge:0});
 setInterval(lookup,11000);
 camera();draw();
 navigator.serviceWorker?.register("sw.js");
