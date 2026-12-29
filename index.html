@@ -28,7 +28,7 @@ select,input[type=text]{width:100%;padding:10px;border-radius:8px;border:0;margi
 <p id="msg" role="status">Allow camera and location when asked.</p>
 <div class="bar" id="live">
   <button id="flip">Flip</button>
-  <button id="shut" aria-label="Take photo" disabled></button>
+  <button id="shut" aria-label="Take photo"></button>
   <button id="open">Settings</button>
 </div>
 <div class="bar" id="done" hidden>
@@ -48,7 +48,7 @@ select,input[type=text]{width:100%;padding:10px;border-radius:8px;border:0;margi
 <script>
 const $=id=>document.getElementById(id),c=$("c"),x=c.getContext("2d"),video=document.createElement("video");
 video.muted=true;video.playsInline=true;
-let facing="environment",stream,pos,addr="",title="",tile,logo,frozen=false,blob,lastKey="",lastTime=0,fresh=false,readyAt=null;
+let facing="environment",stream,pos,addr="",title="",tile,logo,frozen=false,blob,lastKey="",lastTime=0,fresh=false,readyAt=null,loop=0;
 
 const far=(a,b)=>Math.hypot(a.latitude-b.latitude,(a.longitude-b.longitude)*Math.cos(a.latitude*Math.PI/180))*111000>100;
 
@@ -162,16 +162,18 @@ function draw(){
     if(logo)x.drawImage(logo,c.width-200,20,180,180*logo.height/logo.width);
   }
   stamp();
-  const ready=fresh&&readyAt&&!far(readyAt,pos.coords);
-  $("shut").disabled=!(video.videoWidth&&ready);
-  requestAnimationFrame(draw);
+  cancelAnimationFrame(loop);
+  loop=requestAnimationFrame(draw);
 }
 
 const show=done=>{$("live").hidden=done;$("done").hidden=!done;};
 const file=()=>new File([blob],`geocameramap-${Date.now()}.jpg`,{type:"image/jpeg"});
 $("shut").onclick=()=>{
+  if(!video.videoWidth){$("msg").textContent="Camera not ready. Allow camera access and reload.";return;}
+  if(!fresh){$("msg").textContent="Waiting for current GPS location…";return;}
+  draw();
   frozen=true;
-  c.toBlob(b=>{blob=b;show(true);$("share").hidden=!navigator.canShare?.({files:[file()]});$("msg").textContent="Save or share your photo.";},"image/jpeg",.92);
+  c.toBlob(b=>{blob=b;show(true);$("share").hidden=!navigator.canShare?.({files:[file()]});$("msg").textContent=addr?"Save or share your photo.":"Address had not loaded. Tap Retake to try again.";},"image/jpeg",.92);
 };
 $("retake").onclick=()=>{frozen=false;show(false);$("msg").textContent="";draw();};
 $("save").onclick=()=>{
